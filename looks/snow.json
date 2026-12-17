@@ -1,0 +1,56 @@
+{
+ "name": "snow",
+ "regions": {
+  "water": {
+   "mode": "gradient",
+   "hex": [
+    "#1a2230",
+    "#3a4a60",
+    "#7a8aa0"
+   ]
+  },
+  "sky": {
+   "mode": "gradient",
+   "hex": [
+    "#3a4458",
+    "#7f8ba3",
+    "#c7cfdc",
+    "#eef1f6"
+   ]
+  },
+  "trees": {
+   "mode": "gradient",
+   "hex": [
+    "#0f1a1c",
+    "#2c3e40",
+    "#8fa0a6",
+    "#e6ecef"
+   ]
+  },
+  "ground": {
+   "mode": "gradient",
+   "hex": [
+    "#6c7686",
+    "#b4bdca",
+    "#e3e8ef",
+    "#f7f9fc"
+   ]
+  },
+  "rest": {
+   "mode": "gradient",
+   "hex": [
+    "#2a2d36",
+    "#7d7f88",
+    "#dfe3ea"
+   ]
+  },
+  "dust": {
+   "mode": "gradient",
+   "hex": [
+    "#7a8292",
+    "#bcc4d0",
+    "#eef2f6"
+   ]
+  }
+ }
+}

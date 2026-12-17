@@ -21,6 +21,9 @@ Method:
      white.
 3. Apply to each take with the same look. Start with `--light 0.6`. Use `--temp`/`--tint` only for a final shared
    nudge, and apply the same values to every take.
+3b. Give every region a palette, including `dust` and `rest` (warm canvas and wood tones, never neutral grey).
+   Protect `characters,fire`; start at `--feather 1.5 --grow 2`, and use a small negative `--temp` for cool looks.
+   Check the README's "Limits, gotchas and how to fix them" table before you tune.
 4. Run QA on every output. Open `before_after.jpg` and LOOK at it. Check: banding or blotches in the sky, colour
    leaking onto characters, edges halo-ing, fire that went dull. Fix by tuning `--max-slope`, `--chroma-smooth`,
    `--feather`, the protected regions, or the look itself, then re-run.

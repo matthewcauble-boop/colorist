@@ -92,9 +92,10 @@ def _blur(m, sigma):
 class Weights:
     """Feathered, temporally smoothed, priority-layered region weights per frame.
     Growing and feathering run at the stored mask size (cheap), then the result is scaled up to the frame."""
-    def __init__(self, maskdir, regions, shape, feather=3.0, twin=2, shot_of=None):
+    def __init__(self, maskdir, regions, shape, feather=3.0, twin=2, shot_of=None, grow=None):
         self.md, self.regions, self.shape, self.feather, self.twin = maskdir, regions, shape, feather, twin
         self.shot_of = shot_of
+        self.grow = feather * 2 if grow is None else grow   # frame pixels the protected character mask is grown by
         self.cache = {}
 
     def raw(self, r, i):
@@ -102,8 +103,8 @@ class Weights:
         if k not in self.cache:
             m = load_mask(self.md, r, max(i, 0))
             s = m.shape[1] / self.shape[1]          # stored-mask pixels per frame pixel
-            if r == "characters" and self.feather > 0:  # grow the protected area so its feathered edge sits outside the figure
-                m = _grow(m, max(1, round(self.feather * 2 * s)))
+            if r == "characters" and self.grow > 0:  # grow the protected area so its feathered edge sits outside the figure
+                m = _grow(m, max(1, round(self.grow * s)))
             if self.feather > 0:
                 m = _blur(m, self.feather * s)
             self.cache[k] = m                          # kept at stored size; scaled up once per frame in get()
@@ -272,14 +273,30 @@ def cmd_apply(a):
     for k in range(len(shots)):
         m = build_maps({r: v for r, v in per[k].items() if len(v) >= 2000}, look, a.light, a.max_slope)
         shot_maps.append({**base, **m})
+    # Characters standing inside dust/smoke/fog were drawn tinted by it. When the haze changes colour, carry the same
+    # colour shift onto the protected characters, weighted by how much haze surrounds them, so they don't keep the old tint.
+    haze = [r for r in (a.haze.split(",") if a.haze else []) if r in regions]
+    haze_shift = []
+    for k in range(len(shots)):
+        d = {}
+        for r in haze:
+            v = per[k].get(r, np.zeros((0, 3)))
+            if len(v) >= 500 and r in shot_maps[k]:
+                d[r] = (shot_maps[k][r](v) - v).mean(0)   # mean Lab shift the look gives this haze in this shot
+        haze_shift.append(d)
     W_, H_, fps = probe(a.take)
     tmp = str(pathlib.Path(a.o).with_suffix(".noaudio.mp4"))
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W_}x{H_}",
                             "-r", str(fps), "-i", "-", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
                            stdin=subprocess.PIPE)
-    Wt = Weights(a.masks, regions, (H_, W_), feather=a.feather, twin=2, shot_of=shot_of)
+    Wt = Weights(a.masks, regions, (H_, W_), feather=a.feather, twin=2, shot_of=shot_of, grow=a.grow)
     for i, fr in enumerate(read_frames(a.take)):
-        maps = shot_maps[shot_of[min(i, n - 1)]]
+        k_shot = shot_of[min(i, n - 1)]
+        maps = shot_maps[k_shot]
+        near = {}
+        for r, sh in haze_shift[k_shot].items():   # how much of this haze surrounds each pixel (wide blur of its mask)
+            m = Wt.raw(r, i)
+            near[r] = (_resize(_blur(m, 0.03 * m.shape[1]), (H_, W_)).reshape(-1), sh)
         L = lab(fr); flat = L.reshape(-1, 3); out = np.zeros_like(flat)
         for r, w in Wt.get(i, n).items():
             wf = w.reshape(-1)
@@ -291,6 +308,17 @@ def cmd_apply(a):
                 y = s * y + (1 - s) * x
             else:
                 y = x
+                if r in protect and near and a.haze_carry > 0:
+                    y = y.copy()
+                    for hz, (nf, sh) in near.items():
+                        wgt = a.haze_carry * np.clip(nf[sel] * 2.0, 0, 1)
+                        ab = sh[1:]; mag = float(np.linalg.norm(ab))
+                        if mag < 1e-3: continue
+                        u = ab / mag
+                        # take the old haze cast out of the character (never past neutral), plus a little of the new haze
+                        cast = np.clip(-(y[:, 1:] @ u), 0, mag)
+                        y[:, 1:] += (wgt * cast)[:, None] * u[None, :] + (0.25 * wgt)[:, None] * ab[None, :]
+                        y[:, 0] += 0.3 * wgt * sh[0]
             out[sel] += y * wf[sel, None]
         G = out.reshape(L.shape)
         if a.chroma_smooth > 0:  # gradient maps amplify compression noise in flat areas (sky); soften colour only, keep line detail
@@ -369,6 +397,9 @@ def main():
     p.add_argument("--temp", type=float, default=0); p.add_argument("--tint", type=float, default=0)
     p.add_argument("--contrast", type=float, default=1); p.add_argument("--sat", type=float, default=1)
     p.add_argument("--shots", default="auto", help="auto (masks/shots.json, else detect) | none | shots.json")
+    p.add_argument("--grow", type=float, default=None, help="px the protected character mask is grown (default 2 x feather); lower = thinner leftover edge")
+    p.add_argument("--haze", default="dust", help="regions whose colour change carries onto protected characters inside them")
+    p.add_argument("--haze-carry", dest="haze_carry", type=float, default=0.8, help="0 = off, 1 = full shift")
     p = sp.add_parser("qa"); p.add_argument("take"); p.add_argument("out"); p.add_argument("--masks", required=True)
     p.add_argument("-o"); p.add_argument("--shots", default="auto")
     a = ap.parse_args()

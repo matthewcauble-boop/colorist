@@ -101,22 +101,33 @@ untouched. Sample looks are in `looks/`.
   - In the first test (a green take regraded to golden autumn, plus a hand-written winter look), QA passed with
     under 0.35 ΔE of added flicker and the characters moving about 3.2 ΔE.
 
-## Limits and gotchas
+## Recipe that works (tested on one shot, graded dusk green, fall and snow)
 
-- **It changes colour and light, never shapes.** Broad-leaf trees stay broad-leaf. If the drawing is wrong, regenerate
-  the shot.
-- **Prompts matter.** "grass and ground" found nothing; "ground" worked. Anything left unmasked falls into `rest`.
-- **Fast motion.** Characters smeared by heavy motion blur can slip out of the character mask for a frame or two and
-  pick up the background's colours. Look at the QA sheet. Re-run with a broader prompt (for example `"animal"`) or a
-  larger `--feather`.
-- **Let segmentation finish before applying.** If the character masks are missing, the characters get graded like the
-  background and come out tinted. `apply` warns when that happens.
-- **Narrow-range skies.** A sky with very little spread in lightness gets a flatter gradient because of the slope limit.
-  Raise `--max-slope` (for example to 3) for more spread, at a higher risk of banding.
-- **Fake cuts.** A big flash, a full-frame splash or something sweeping across the lens can register as a cut. That is
-  harmless, because both sides get the same look, but you can pass `--shots none` for a cut that is meant to be one
-  continuous take.
-- **Fire and glows** take the look too unless you protect them: `--protect characters,fire`.
+```
+python segment.py shot.mp4 masks/                       # sky, trees, ground, water, fire, dust, characters
+python colorist.py apply shot.mp4 --masks masks/ --look looks/snow.json -o snow.mp4 \
+    --protect characters,fire --feather 1.5 --grow 2 --light 0.85 --temp -5
+python colorist.py qa shot.mp4 snow.mp4 --masks masks/
+```
+- `looks/dusk-green.json`, `looks/fall.json` and `looks/snow.json` cover every region, including `dust` and `rest`.
+  When you write your own look, give **every** region a palette, `rest` included (see below).
+- Cool looks (dusk, snow) read better with a small negative `--temp` (-3 to -5). Protected characters only receive this
+  global grade, so it is what moves them into the new light.
+
+## Limits, gotchas and how to fix them
+
+| What you see | Why | Fix |
+|---|---|---|
+| Tents, barrels, docks, smoke or riverbanks go grey or flat | Everything no region claims falls into `rest`, and a neutral `rest` palette greys it out | Give `rest` warm material tones (canvas, wood), e.g. `#2a2420,#7a6a55,#d9c9a8`, or prompt for the object as its own region |
+| A dust or smoke cloud keeps its old colour | SAM labels an orange dust cloud as "flames", and fire is protected | Already handled: `dust` is segmented and subtracted from `fire`. Make sure your look has a `dust` palette |
+| Characters inside dust or fog keep the old tint (grey wolves stay orange) | They were drawn tinted by the haze, and protection keeps that tint | Already handled: `--haze dust` (default) carries the haze's colour change onto protected characters it surrounds, never pushing them past neutral. Tune with `--haze-carry` (0 off, 1 full); add `fog` or `smoke` regions to `--haze` if you segment them |
+| A thin rim of the old colour around characters | The protected mask is grown so background colour never bleeds onto a figure, and that ring keeps the old colour | Lower `--grow` (default 2 x `--feather`) and `--feather`. Values of 1.5-2 px at 1080p are a good balance. Zero brings back a faint bleed onto edges |
+| Characters come out grey or tinted like the background | Character masks missing: segmentation not finished, or the prompt found nothing | `apply` warns. Wait for segmentation, or re-run `--only characters` with another prompt ("animal", "person") |
+| Fast-moving, motion-blurred characters pick up background colour | SAM loses heavily smeared figures for a frame or two | Check the QA sheet; re-run characters with a broader prompt or raise `--feather` |
+| A cut is reported where there isn't one | A flash, a full-frame splash or something sweeping across the lens | Harmless (both sides get the same look); use `--shots none` for a one-take film |
+| The season looks painted on (snow on cracked mud) | It changes colour and light, never what's drawn | Regenerate the shot if the shapes must change |
+| A narrow-range sky comes out flat | The slope limit stops banding | Raise `--max-slope` to 3 (some banding risk) |
+| "grass and ground" finds nothing | SAM prompts are literal | Use short nouns: "ground", "sky", "trees and forest" |
 
 ## Claude Code agent
 

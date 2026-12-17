@@ -1,0 +1,56 @@
+{
+ "name": "dusk-green",
+ "regions": {
+  "water": {
+   "mode": "gradient",
+   "hex": [
+    "#1a2340",
+    "#3e4f7a",
+    "#a7a9c6",
+    "#e0b09c"
+   ]
+  },
+  "sky": {
+   "mode": "gradient",
+   "hex": [
+    "#1e2347",
+    "#4b4a7e",
+    "#b77a86",
+    "#eaa877"
+   ]
+  },
+  "trees": {
+   "mode": "gradient",
+   "hex": [
+    "#0e1f17",
+    "#22402a",
+    "#557343"
+   ]
+  },
+  "ground": {
+   "mode": "gradient",
+   "hex": [
+    "#1d2c19",
+    "#3c5a2b",
+    "#7a9049",
+    "#c4bd7c"
+   ]
+  },
+  "rest": {
+   "mode": "gradient",
+   "hex": [
+    "#2a2420",
+    "#7a6a55",
+    "#d9c9a8"
+   ]
+  },
+  "dust": {
+   "mode": "gradient",
+   "hex": [
+    "#3b3546",
+    "#857a8a",
+    "#cbbcc0"
+   ]
+  }
+ }
+}

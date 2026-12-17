@@ -1,0 +1,57 @@
+{
+ "name": "fall",
+ "regions": {
+  "water": {
+   "mode": "gradient",
+   "hex": [
+    "#1c2234",
+    "#4a5470",
+    "#b59a8a",
+    "#f0c08a"
+   ]
+  },
+  "sky": {
+   "mode": "gradient",
+   "hex": [
+    "#2a2440",
+    "#7a5a78",
+    "#d98a6a",
+    "#f3c48a"
+   ]
+  },
+  "trees": {
+   "mode": "gradient",
+   "hex": [
+    "#2a120c",
+    "#8a3a14",
+    "#d07a22",
+    "#f0b84a"
+   ]
+  },
+  "ground": {
+   "mode": "gradient",
+   "hex": [
+    "#2a1d10",
+    "#6e4a22",
+    "#b0843e",
+    "#e0c27a"
+   ]
+  },
+  "rest": {
+   "mode": "gradient",
+   "hex": [
+    "#2b1f18",
+    "#8a6a48",
+    "#e2c9a0"
+   ]
+  },
+  "dust": {
+   "mode": "gradient",
+   "hex": [
+    "#4a2e1c",
+    "#a8744a",
+    "#e6c296"
+   ]
+  }
+ }
+}
