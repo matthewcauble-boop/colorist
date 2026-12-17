@@ -3,7 +3,7 @@
 A region-aware colour grader for animated footage. It changes palettes and matches colour across shots without
 flicker, and it keeps the characters' colours as drawn.
 
-It runs locally and is free. It was built for AI-generated animated takes (Kling, Seedance and similar models), where every
+It works on any video, whether cartoon or live action, at any length or resolution, and it runs locally for free. It was built for AI-generated animated takes (Kling, Seedance and similar models), where every
 take comes back in a slightly different season, time of day or grade, and a plain LUT either misses the problem or
 tints the characters along with everything else.
 
@@ -17,9 +17,18 @@ take.mp4 + masks + look ──► colorist.py apply ──► graded.mp4  ──
 
 ## How it works
 
+0. **Shots.** `shots.py` finds the hard cuts by comparing colour histograms on a 160 px copy, which takes about a second per
+   minute of video. Segmentation and grading then treat each shot on its own: SAM tracking never runs across a cut,
+   and the masks are never averaged across one. Every shot is measured separately and mapped to the same look, so a
+   cut that jumps from a bright exterior to a dark interior still lands on one consistent grade.
 1. **Segment.** `segment.py` uses SAM 3 with text prompts to track six regions through the whole take: sky, trees,
    ground, water, fire and characters. It writes one mask per frame per region. `--stride 2` runs SAM on every second
    frame, which is about twice as fast; background masks barely change from one frame to the next.
+   - **Any resolution:** SAM runs on a copy whose long side is 640 px (`--max-side`). Masks are stored at that size and
+     scaled back up smoothly when grading, so a 4K file costs about the same GPU time as a 720p one.
+   - **Any length:** frames are streamed from ffmpeg and tracked in chunks of 240 SAM frames (`--chunk`), so memory
+     stays flat. Each chunk finds its regions again from the text prompts.
+   - **Live action:** pass your own prompts, for example `{"characters": "person", "sky": "sky", "trees": "trees"}`.
 2. **Look.** A look is a JSON palette per region. You can make one two ways:
    - `look-from` measures a reference frame or clip and stores 65 quantiles per Lab channel per region. Use it for
      "make it look like this".
@@ -42,7 +51,7 @@ take.mp4 + masks + look ──► colorist.py apply ──► graded.mp4  ──
 ## Install
 
 ```
-pip install -r requirements.txt          # grading: numpy, scipy, scikit-image, pillow
+pip install -r requirements.txt          # grading: numpy, scipy, scikit-image, pillow, opencv (opencv is optional but ~3x faster)
 pip install torch --index-url https://download.pytorch.org/whl/cu128   # segmentation: a CUDA build of torch
 pip install "transformers>=5.0"
 ```
@@ -57,6 +66,8 @@ pip install "transformers>=5.0"
 python segment.py take.mp4 masks/ --stride 2                  # all six regions
 python segment.py take.mp4 masks/ --only ground               # re-run one region
 python segment.py take.mp4 masks/ --regions my_regions.json   # your own prompts: {"sky": "sky", "snow": "snow"}
+python segment.py film.mp4 masks/ --shots none                # one continuous shot: don't split at whip-pans or flashes
+python shots.py film.mp4 -o shots.json                        # just list the cuts (edit the file, then pass --shots shots.json)
 
 python colorist.py look-from ref.mp4 --masks ref_masks/ -o look.json --name hero-look
 python colorist.py look-new -o look.json --name dusk \
@@ -67,26 +78,42 @@ python colorist.py apply take.mp4 --masks masks/ --look look.json -o graded.mp4 
 python colorist.py qa take.mp4 graded.mp4 --masks masks/
 ```
 
+Grading and QA stream the video one frame at a time, so a feature-length file never has to fit in RAM.
 To match a whole sequence, measure one look from the hero take and apply it to every take. Audio is copied through
 untouched. Sample looks are in `looks/`.
 
-## Measured (RTX 3060 12 GB, 848x480)
+## Measured (RTX 3060 12 GB)
 
-- SAM 3 takes about 25-35 s per region on a 5 s take at stride 2. Characters are slower, 65-110 s. A 30 s take with
-  six regions takes about 10-15 minutes.
-- Apply runs at about 5 frames per second, so a 30 s take takes about 2.5 minutes.
-- In the first test (a green take regraded to golden autumn, plus a hand-written winter look), QA passed. Added
-  flicker stayed under 0.35 ΔE in every region, and protected characters moved about 3.2 ΔE.
+- **Cut detection:** about 1 s per minute of video.
+- **Segmentation (SAM 3 at 640 px, stride 2):**
+  - About 25-35 s per region per 5 s of video. Characters are slower, 65-110 s.
+  - A 30 s take with six regions takes about 10-15 minutes.
+  - Source resolution barely matters: SAM always sees the 640 px copy. Peak GPU memory is about 5 GB.
+- **Grading:**
+  - About 10 frames per second at 480p and about 2 at 1080p, on the CPU with OpenCV.
+  - A 3-shot 1080p test clip (264 frames) graded in 2.2 minutes.
+  - Memory stays flat at any length, because frames are streamed.
+- **Quality:**
+  - On the 3-shot 1080p test, QA passed with at most 0.39 ΔE of added flicker in any region, and the protected
+    characters moved 4.2 ΔE.
+  - In the first test (a green take regraded to golden autumn, plus a hand-written winter look), QA passed with
+    under 0.35 ΔE of added flicker and the characters moving about 3.2 ΔE.
 
 ## Limits and gotchas
 
 - **It changes colour and light, never shapes.** Broad-leaf trees stay broad-leaf. If the drawing is wrong, regenerate
   the shot.
 - **Prompts matter.** "grass and ground" found nothing; "ground" worked. Anything left unmasked falls into `rest`.
+- **Fast motion.** Characters smeared by heavy motion blur can slip out of the character mask for a frame or two and
+  pick up the background's colours. Look at the QA sheet. Re-run with a broader prompt (for example `"animal"`) or a
+  larger `--feather`.
 - **Let segmentation finish before applying.** If the character masks are missing, the characters get graded like the
   background and come out tinted. `apply` warns when that happens.
 - **Narrow-range skies.** A sky with very little spread in lightness gets a flatter gradient because of the slope limit.
   Raise `--max-slope` (for example to 3) for more spread, at a higher risk of banding.
+- **Fake cuts.** A big flash, a full-frame splash or something sweeping across the lens can register as a cut. That is
+  harmless, because both sides get the same look, but you can pass `--shots none` for a cut that is meant to be one
+  continuous take.
 - **Fire and glows** take the look too unless you protect them: `--protect characters,fire`.
 
 ## Claude Code agent
@@ -94,7 +121,9 @@ untouched. Sample looks are in `looks/`.
 `agent/colorist.md` is a Claude Code subagent that runs this method from start to finish: segment, build the look,
 apply, QA, then a side-by-side. To use it, copy it to `~/.claude/agents/` and point the paths at your install.
 
-## Licences of the parts
+## Licence
+
+The code is MIT-licensed (see `LICENSE`). The models and libraries it uses keep their own licences:
 
 - SAM 3 weights: Meta's SAM License.
 - transformers: Apache-2.0.

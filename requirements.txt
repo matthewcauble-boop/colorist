@@ -2,3 +2,4 @@ numpy
 scipy
 scikit-image
 pillow
+opencv-python-headless  # optional, ~3x faster grading

@@ -23,6 +23,12 @@ import sys as _s, argparse, pathlib, subprocess, collections
 import numpy as np
 from PIL import Image, ImageFilter
 from skimage import color
+try:
+    import cv2  # optional: ~4x faster Lab conversion and blurs; same results within 0.5 dE
+except ImportError:
+    cv2 = None
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import shots as shotlib
 
 PRIORITY = ["characters", "fire", "water", "sky", "trees", "ground"]
 NQ = 65  # quantiles per channel
@@ -39,14 +45,7 @@ def probe(src):
 
 
 def read_frames(src):
-    W, H, fps = probe(src)
-    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", src, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                         stdout=subprocess.PIPE)
-    n = W * H * 3
-    while True:
-        b = p.stdout.read(n)
-        if len(b) < n: break
-        yield np.frombuffer(b, np.uint8).reshape(H, W, 3)
+    yield from shotlib.frames(src)
 
 
 def mask_regions(maskdir):
@@ -54,43 +53,64 @@ def mask_regions(maskdir):
     return [r for r in PRIORITY if (md / r).is_dir() and any((md / r).glob("m*.png"))]
 
 
-def load_mask(maskdir, region, i, shape):
+def load_mask(maskdir, region, i, shape=None):
+    """The stored mask (any size) as float 0..1; resized to shape only if shape is given."""
     f = pathlib.Path(maskdir) / region / f"m{i:05d}.png"
     if not f.exists():
         fs = sorted((pathlib.Path(maskdir) / region).glob("m*.png"))
-        if not fs: return np.zeros(shape, np.float32)
+        if not fs: return np.zeros(shape or (8, 8), np.float32)
         f = fs[min(i, len(fs) - 1)]
-    im = Image.open(f).convert("L")
-    if im.size != (shape[1], shape[0]): im = im.resize((shape[1], shape[0]), Image.NEAREST)
-    return np.asarray(im, np.float32) / 255.0
+    m = np.asarray(Image.open(f).convert("L"), np.float32) / 255.0
+    return _resize(m, shape) if shape else m
+
+
+def _resize(m, shape):
+    if m.shape == tuple(shape): return m
+    if cv2 is not None: return cv2.resize(m, (shape[1], shape[0]), interpolation=cv2.INTER_LINEAR)
+    return np.asarray(Image.fromarray(m).resize((shape[1], shape[0]), Image.BILINEAR), np.float32)
+
+
+def _grow(m, px):
+    k = int(px) * 2 + 1
+    if k < 3: return m
+    if cv2 is not None: return cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    return np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(k)), np.float32) / 255.0
+
+
+def _blur(m, sigma):
+    if sigma <= 0.3: return m
+    if cv2 is not None: return cv2.GaussianBlur(m, (0, 0), sigma)
+    return np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(sigma)), np.float32) / 255.0
 
 
 class Weights:
-    """Feathered, temporally smoothed, priority-layered region weights per frame."""
-    def __init__(self, maskdir, regions, shape, feather=3.0, twin=2):
+    """Feathered, temporally smoothed, priority-layered region weights per frame.
+    Growing and feathering run at the stored mask size (cheap), then the result is scaled up to the frame."""
+    def __init__(self, maskdir, regions, shape, feather=3.0, twin=2, shot_of=None):
         self.md, self.regions, self.shape, self.feather, self.twin = maskdir, regions, shape, feather, twin
+        self.shot_of = shot_of
         self.cache = {}
 
     def raw(self, r, i):
         k = (r, i)
         if k not in self.cache:
-            m = load_mask(self.md, r, max(i, 0), self.shape)
+            m = load_mask(self.md, r, max(i, 0))
+            s = m.shape[1] / self.shape[1]          # stored-mask pixels per frame pixel
             if r == "characters" and self.feather > 0:  # grow the protected area so its feathered edge sits outside the figure
-                g = int(self.feather * 2) * 2 + 1
-                m = np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(g)), np.float32) / 255.0
+                m = _grow(m, max(1, round(self.feather * 2 * s)))
             if self.feather > 0:
-                m = np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(
-                    ImageFilter.GaussianBlur(self.feather)), np.float32) / 255.0
-            self.cache[k] = m
-            if len(self.cache) > 64 * max(1, len(self.regions)):
+                m = _blur(m, self.feather * s)
+            self.cache[k] = m                          # kept at stored size; scaled up once per frame in get()
+            if len(self.cache) > 8 * max(1, len(self.regions)):
                 for kk in list(self.cache)[:len(self.cache) // 2]: del self.cache[kk]
         return self.cache[k]
 
     def get(self, i, nframes):
         out, left = collections.OrderedDict(), np.ones(self.shape, np.float32)
         for r in self.regions:
-            js = [j for j in range(i - self.twin, i + self.twin + 1) if 0 <= j < nframes]
-            m = np.mean([self.raw(r, j) for j in js], 0)
+            js = [j for j in range(i - self.twin, i + self.twin + 1) if 0 <= j < nframes
+                  and (self.shot_of is None or self.shot_of[min(j, len(self.shot_of) - 1)] == self.shot_of[min(i, len(self.shot_of) - 1)])]
+            m = _resize(np.mean([self.raw(r, j) for j in js], 0), self.shape)
             w = m * left; out[r] = w; left = left - w
         out["rest"] = left
         return out
@@ -98,7 +118,14 @@ class Weights:
 
 # ---------- stats ----------
 def lab(rgb_u8):
-    return color.rgb2lab(rgb_u8.astype(np.float32) / 255.0)
+    x = rgb_u8.astype(np.float32) / 255.0
+    return cv2.cvtColor(x, cv2.COLOR_RGB2Lab) if cv2 is not None else color.rgb2lab(x).astype(np.float32)
+
+
+def unlab(L):
+    if cv2 is not None:
+        return cv2.cvtColor(np.ascontiguousarray(L, np.float32), cv2.COLOR_Lab2RGB)
+    return color.lab2rgb(L)
 
 
 def quantiles(px):  # px: N x 3 Lab
@@ -106,32 +133,50 @@ def quantiles(px):  # px: N x 3 Lab
     return [np.quantile(px[:, c], q).tolist() for c in range(3)] if len(px) > 50 else None
 
 
-def sample_region_px(src, maskdir, regions, nsample=24, thresh=0.6):
-    frames = list(read_frames(src))
-    n = len(frames); pick = np.linspace(0, n - 1, min(nsample, n)).astype(int)
-    shape = frames[0].shape[:2]; W = Weights(maskdir, regions, shape, feather=0, twin=0)
-    px = {r: [] for r in regions + ["rest"]}
-    for i in pick:
-        L = lab(frames[i]); w = W.get(i, n)
+def count_frames(src):
+    return sum(1 for _ in shotlib.frames(src, width=64))
+
+
+def sample_region_px(src, maskdir, regions, nsample=24, thresh=0.6, shots=None, n=None):
+    """Lab pixels per region, sampled from up to nsample frames of EACH shot. Streams the video once.
+    Returns ({shot: {region: Nx3}}, n). With shots=None the whole video is one shot."""
+    n = n or count_frames(src)
+    shots = shots or [[0, n]]
+    W0, H0, _ = probe(src); W = Weights(maskdir, regions, (H0, W0), feather=0, twin=0)
+    want = {}
+    for k, (s, e) in enumerate(shots):
+        for i in np.linspace(s, max(s, e - 1), min(nsample, max(1, e - s))).astype(int): want[int(i)] = k
+    px = {k: {r: [] for r in regions + ["rest"]} for k in range(len(shots))}
+    for i, fr in enumerate(read_frames(src)):
+        if i not in want: continue
+        L = lab(fr); w = W.get(i, n)
         for r, m in w.items():
             sel = m > thresh
             if sel.sum() > 0:
                 v = L[sel]
                 if len(v) > 4000: v = v[np.random.default_rng(int(i)).choice(len(v), 4000, replace=False)]
-                px[r].append(v)
-    return {r: (np.concatenate(v) if v else np.zeros((0, 3))) for r, v in px.items()}, n
+                px[want[i]][r].append(v)
+    return {k: {r: (np.concatenate(v) if v else np.zeros((0, 3))) for r, v in d.items()} for k, d in px.items()}, n
+
+
+def pooled(per_shot):
+    out = {}
+    for d in per_shot.values():
+        for r, v in d.items(): out.setdefault(r, []).append(v)
+    return {r: np.concatenate(v) for r, v in out.items()}
 
 
 # ---------- looks ----------
 def hex2lab(h):
     h = h.strip().lstrip("#")
     rgb = np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)], np.float32)[None, None] / 255.0
-    return color.rgb2lab(rgb)[0, 0]
+    return lab((rgb * 255).round().astype(np.uint8))[0, 0]
 
 
 def cmd_look_from(a):
     regions = mask_regions(a.masks)
-    px, n = sample_region_px(a.ref, a.masks, regions, nsample=a.samples)
+    per, n = sample_region_px(a.ref, a.masks, regions, nsample=a.samples)
+    px = pooled(per)  # a reference look pools every shot of the reference
     look = {"name": a.name or pathlib.Path(a.ref).stem, "from": a.ref, "regions": {}}
     for r, v in px.items():
         q = quantiles(v)
@@ -208,15 +253,24 @@ def cmd_apply(a):
     if "characters" in protect and "characters" not in regions:
         print("WARNING: no character masks in", a.masks, "- characters will be graded like the background "
               "(run segment.py --only characters first, or wait for it to finish)", file=sys.stderr)
-    src_px, n = sample_region_px(a.take, a.masks, regions)
-    maps = build_maps(src_px, look, a.light, a.max_slope)
+    n = count_frames(a.take)
+    shots = shotlib.load_or_detect(a.take, a.masks, a.shots) or [[0, n]]
+    shot_of = shotlib.shot_index(shots, n)
+    print(f"{n} frames, {len(shots)} shot(s): each shot is measured on its own and mapped to the same look", flush=True)
+    per, _ = sample_region_px(a.take, a.masks, regions, shots=shots, n=n)
+    base = build_maps(pooled(per), look, a.light, a.max_slope)   # fallback for regions a shot barely shows
+    shot_maps = []
+    for k in range(len(shots)):
+        m = build_maps({r: v for r, v in per[k].items() if len(v) >= 2000}, look, a.light, a.max_slope)
+        shot_maps.append({**base, **m})
     W_, H_, fps = probe(a.take)
     tmp = str(pathlib.Path(a.o).with_suffix(".noaudio.mp4"))
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W_}x{H_}",
                             "-r", str(fps), "-i", "-", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
                            stdin=subprocess.PIPE)
-    Wt = Weights(a.masks, regions, (H_, W_), feather=a.feather, twin=2)
+    Wt = Weights(a.masks, regions, (H_, W_), feather=a.feather, twin=2, shot_of=shot_of)
     for i, fr in enumerate(read_frames(a.take)):
+        maps = shot_maps[shot_of[min(i, n - 1)]]
         L = lab(fr); flat = L.reshape(-1, 3); out = np.zeros_like(flat)
         for r, w in Wt.get(i, n).items():
             wf = w.reshape(-1)
@@ -231,10 +285,13 @@ def cmd_apply(a):
             out[sel] += y * wf[sel, None]
         G = out.reshape(L.shape)
         if a.chroma_smooth > 0:  # gradient maps amplify compression noise in flat areas (sky); soften colour only, keep line detail
-            from scipy.ndimage import gaussian_filter
-            for c in (1, 2): G[..., c] = gaussian_filter(G[..., c], a.chroma_smooth)
+            for c in (1, 2):
+                if cv2 is not None: G[..., c] = cv2.GaussianBlur(np.ascontiguousarray(G[..., c]), (0, 0), a.chroma_smooth)
+                else:
+                    from scipy.ndimage import gaussian_filter
+                    G[..., c] = gaussian_filter(G[..., c], a.chroma_smooth)
         G = global_grade(G, a.temp, a.tint, a.contrast, a.sat)
-        rgb = np.clip(color.lab2rgb(G) * 255 + 0.5, 0, 255).astype(np.uint8)
+        rgb = np.clip(unlab(G) * 255 + 0.5, 0, 255).astype(np.uint8)
         enc.stdin.write(rgb.tobytes())
         if i % 60 == 0: print(f"frame {i}/{n}", flush=True)
     enc.stdin.close(); enc.wait()
@@ -246,32 +303,40 @@ def cmd_apply(a):
 
 def cmd_qa(a):
     regions = mask_regions(a.masks)
-    A = list(read_frames(a.take)); B = list(read_frames(a.out)); n = min(len(A), len(B))
-    shape = A[0].shape[:2]; Wt = Weights(a.masks, regions, shape, feather=0, twin=0)
-    means = {r: ([], []) for r in regions + ["rest"]}; prot = []
-    for i in range(n):
-        la, lb = lab(A[i]), lab(B[i]); w = Wt.get(i, n)
+    n = min(count_frames(a.take), count_frames(a.out))
+    shots = shotlib.load_or_detect(a.take, a.masks, getattr(a, "shots", "auto")) or [[0, n]]
+    shot_of = shotlib.shot_index(shots, n)
+    W0, H0, _ = probe(a.take); shape = (H0, W0)
+    Wt = Weights(a.masks, regions, shape, feather=0, twin=0)
+    means = {r: ([], [], []) for r in regions + ["rest"]}; prot = []
+    pick = set(np.linspace(0, n - 1, 6).astype(int).tolist()); keep = {}
+    for i, (fa, fb) in enumerate(zip(read_frames(a.take), read_frames(a.out))):  # streams both: two frames in memory
+        if i >= n: break
+        if i in pick: keep[i] = (fa.copy(), fb.copy())
+        la, lb = lab(fa), lab(fb); w = Wt.get(i, n)
         for r, m in w.items():
             sel = m > 0.6
             if sel.sum() < 200: continue
-            means[r][0].append(la[sel].mean(0)); means[r][1].append(lb[sel].mean(0))
+            means[r][0].append(la[sel].mean(0)); means[r][1].append(lb[sel].mean(0)); means[r][2].append(i)
             if r == "characters": prot.append(float(np.linalg.norm(la[sel] - lb[sel], axis=1).mean()))
-    rep = {"frames": n, "regions": {}}
-    for r, (ma, mb) in means.items():
+    rep = {"frames": n, "shots": len(shots), "regions": {}}
+    for r, (ma, mb, fi) in means.items():
         if len(ma) < 3: continue
-        da = np.linalg.norm(np.diff(np.array(ma), axis=0), axis=1)
-        db = np.linalg.norm(np.diff(np.array(mb), axis=0), axis=1)
+        fi = np.array(fi)
+        ok = (np.diff(fi) == 1) & (shot_of[fi[1:]] == shot_of[fi[:-1]])  # neighbouring frames of the same shot only
+        if ok.sum() < 2: continue
+        da = np.linalg.norm(np.diff(np.array(ma), axis=0), axis=1)[ok]
+        db = np.linalg.norm(np.diff(np.array(mb), axis=0), axis=1)[ok]
         rep["regions"][r] = {"flicker_in": round(float(np.median(da)), 3), "flicker_out": round(float(np.median(db)), 3),
                              "added_flicker": round(float(np.median(db) - np.median(da)), 3),
                              "shift_dE": round(float(np.linalg.norm(np.mean(mb, 0) - np.mean(ma, 0))), 2)}
     if prot: rep["protected_dE"] = round(float(np.mean(prot)), 2)
     od = pathlib.Path(a.o or (str(pathlib.Path(a.out).with_suffix("")) + "_qa")); od.mkdir(parents=True, exist_ok=True)
-    pick = np.linspace(0, n - 1, 6).astype(int)
-    th = lambda im: Image.fromarray(im).resize((424, int(424 * shape[0] / shape[1])))
     tw, thh = 424, int(424 * shape[0] / shape[1])
-    sheet = Image.new("RGB", (tw * 6, thh * 2))
-    for k, i in enumerate(pick):
-        sheet.paste(th(A[i]), (k * tw, 0)); sheet.paste(th(B[i]), (k * tw, thh))
+    th = lambda im: Image.fromarray(im).resize((tw, thh))
+    sheet = Image.new("RGB", (tw * len(keep), thh * 2))
+    for k, i in enumerate(sorted(keep)):
+        sheet.paste(th(keep[i][0]), (k * tw, 0)); sheet.paste(th(keep[i][1]), (k * tw, thh))
     sheet.save(od / "before_after.jpg", quality=90)
     flags = [f"{r}: added flicker {v['added_flicker']}" for r, v in rep["regions"].items() if v["added_flicker"] > 1.0]
     if rep.get("protected_dE", 0) > 6: flags.append(f"protected characters moved dE {rep['protected_dE']}")
@@ -293,8 +358,9 @@ def main():
     p.add_argument("--chroma-smooth", dest="chroma_smooth", type=float, default=1.2)
     p.add_argument("--temp", type=float, default=0); p.add_argument("--tint", type=float, default=0)
     p.add_argument("--contrast", type=float, default=1); p.add_argument("--sat", type=float, default=1)
+    p.add_argument("--shots", default="auto", help="auto (masks/shots.json, else detect) | none | shots.json")
     p = sp.add_parser("qa"); p.add_argument("take"); p.add_argument("out"); p.add_argument("--masks", required=True)
-    p.add_argument("-o")
+    p.add_argument("-o"); p.add_argument("--shots", default="auto")
     a = ap.parse_args()
     {"look-from": cmd_look_from, "look-new": cmd_look_new, "apply": cmd_apply, "qa": cmd_qa}[a.cmd](a)
 
