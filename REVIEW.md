@@ -9,7 +9,7 @@ is how every fix in this repo was found. Do it on every grade before anyone else
 1. **Grade**, then run both checks:
    ```
    python colorist.py qa     take.mp4 graded.mp4 --masks masks/     # flicker, protected-colour drift, before/after sheet
-   python review.py          take.mp4 graded.mp4 --masks masks/     # edges: halos, fringes, region bleed, zoomed sheet
+   python review.py          take.mp4 graded.mp4 --masks masks/     # edges + seams: halos, fringes, wrong-colour patches
    ```
 2. **Look at the whole frame first** (`graded_qa/before_after.jpg`, or a 2x2 of looks). Ask: does anything read as
    pasted on, like a cloud, a glow or a patch that doesn't belong to the new season or time of day? Anything that
@@ -34,6 +34,14 @@ is how every fix in this repo was found. Do it on every grade before anyone else
 | Tents, wood, smoke or banks go flat grey | **grey rest** | Unclaimed pixels use `rest`, and the palette is neutral | Warm `rest` palette, or segment the object as its own region |
 | Fast-moving figures pick up background colour | **lost figure** | SAM drops heavily smeared figures for a frame or two | Broader character prompt; look at the frames QA picked |
 | The campfire or a light flickers | **protected flicker** | A correction varies frame to frame on a protected region | Corrections that vary should touch characters only (fixed in `apply`) |
+
+## Seams: the check for wrong-colour patches
+
+`review.py` also looks for **colour edges the grade created where the original has none**: the outline of a patch
+that got the wrong palette (half a fire-lit area grey and half orange, a pink blob in the sky). It writes `seams.jpg`
+(the worst spots, zoomed) and `seam_px_pct` (the share of pixels on such seams). On the first full battle grade, made
+from masks every third frame, the share was 2.7%, and the sheet showed exactly the patches a viewer complained about.
+Any visible seam is a fail. Fix the masks (stride 1, a better prompt) rather than the palette.
 
 ## How reliable the automatic checks are
 

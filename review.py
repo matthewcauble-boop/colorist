@@ -40,6 +40,7 @@ def main():
     ap.add_argument("take"); ap.add_argument("graded"); ap.add_argument("--masks", required=True)
     ap.add_argument("-o"); ap.add_argument("--frames", type=int, default=8); ap.add_argument("--top", type=int, default=6)
     ap.add_argument("--region", default="characters"); ap.add_argument("--limit", type=float, default=18.0)
+    ap.add_argument("--no-seams", dest="seams", action="store_false", help="skip the seam / wrong-colour-patch check")
     a = ap.parse_args()
     if cv2 is None: sys.exit("review.py needs opencv-python-headless")
     W, H, _ = probe(a.take)
@@ -94,6 +95,28 @@ def main():
                 cells.append((v, i, x, y, kind)); frame_scores.append(v)
         per_frame.append({"frame": i, "edge_dE_p90": round(float(np.percentile(mis[looks_bg], 90)), 2)})
         keep[i] = (fo.copy(), fg.copy())
+    # ---- seams: colour edges the GRADE created where the original has none (wrong-colour patches, mask seams) ----
+    seam_cells, seam_frames = [], []
+    if a.seams:
+        for i, (fo, fg) in enumerate(zip(shotlib.frames(a.take), shotlib.frames(a.graded))):
+            if i not in pick: continue
+            lo, lg = lab(fo), lab(fg)
+            def grad(L):
+                g = 0
+                for c, wgt in ((0, 0.5), (1, 1.0), (2, 1.0)):
+                    gx = cv2.Sobel(L[..., c], cv2.CV_32F, 1, 0, ksize=3); gy = cv2.Sobel(L[..., c], cv2.CV_32F, 0, 1, ksize=3)
+                    g = g + wgt * np.sqrt(gx * gx + gy * gy)
+                return cv2.GaussianBlur(g, (0, 0), px)
+            gi, go = grad(lo), grad(lg)
+            # the grade is allowed to scale contrast a little; a seam is an edge in the output well beyond the input's
+            seam = np.clip(go - 1.6 * gi - 6.0, 0, None)
+            seam_frames.append({"frame": i, "seam_px_pct": round(float((seam > 10).mean() * 100), 3)})
+            for y in range(0, H - cell + 1, cell // 2):
+                for x in range(0, W - cell + 1, cell // 2):
+                    v = float(np.percentile(seam[y:y + cell, x:x + cell], 97))
+                    if v > 0: seam_cells.append((v, i, x, y, "seam"))
+            keep.setdefault(i, (fo.copy(), fg.copy()))
+        seam_cells.sort(reverse=True)
     od = pathlib.Path(a.o or (str(pathlib.Path(a.graded).with_suffix("")) + "_review")); od.mkdir(parents=True, exist_ok=True)
     cells.sort(reverse=True)
     chosen = []
@@ -110,14 +133,31 @@ def main():
             sheet.paste(crop, (k * tw, 22 + row * tw))
         dr.text((k * tw + 4, 4), f"{kind} dE {v:.1f}  f{i} ({x},{y})", fill=(255, 90, 90) if v > a.limit else (200, 200, 200))
     sheet.save(od / "edges.jpg", quality=92)
+    schosen = []
+    for c in seam_cells:
+        if all(c[1] != d[1] or abs(c[2] - d[2]) >= cell or abs(c[3] - d[3]) >= cell for d in schosen): schosen.append(c)
+        if len(schosen) >= a.top: break
+    if schosen:
+        sh2 = Image.new("RGB", (tw * len(schosen), tw * 2 + 22), (20, 20, 20)); d2 = ImageDraw.Draw(sh2)
+        for k, (v, i, x, y, kind) in enumerate(schosen):
+            fo, fg = keep[i]
+            for row, f in enumerate((fo, fg)):
+                sh2.paste(Image.fromarray(f[y:y + cell, x:x + cell]).resize((tw, tw), Image.NEAREST), (k * tw, 22 + row * tw))
+            d2.text((k * tw + 4, 4), f"seam {v:.0f}  f{i} ({x},{y})", fill=(255, 90, 90))
+        sh2.save(od / "seams.jpg", quality=92)
     worst = chosen[0][0] if chosen else 0.0
     vals = sorted((c[0] for c in cells), reverse=True)
     edge_score = float(np.mean(vals[:max(1, len(vals) // 10)])) if vals else 0.0   # mean of the worst 10% of edge cells
     rep = {"frames_checked": len(per_frame), "edge_score": round(edge_score, 2), "worst_edge_dE": round(worst, 2), "limit": a.limit,
            "worst": [{"kind": c[4], "dE": round(c[0], 2), "frame": c[1], "x": c[2], "y": c[3]} for c in chosen],
-           "per_frame": per_frame, "pass": edge_score <= a.limit}
+           "per_frame": per_frame,
+           "seam_px_pct": round(float(np.mean([f["seam_px_pct"] for f in seam_frames])), 3) if seam_frames else None,
+           "seam_frames": seam_frames,
+           "worst_seams": [{"score": round(c[0], 1), "frame": c[1], "x": c[2], "y": c[3]} for c in schosen],
+           "pass": edge_score <= a.limit}
     json.dump(rep, open(od / "review.json", "w"), indent=1)
-    print(json.dumps({k: rep[k] for k in ("frames_checked", "edge_score", "worst_edge_dE", "pass")}, indent=1))
+    print(json.dumps({k: rep[k] for k in ("frames_checked", "edge_score", "worst_edge_dE", "seam_px_pct", "pass")}, indent=1))
+    if schosen: print("look at", od / "seams.jpg", "(colour edges the grade created: wrong-colour patches, mask seams)")
     print("look at", od / "edges.jpg")
 
 
