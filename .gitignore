@@ -1,0 +1,7 @@
+__pycache__/
+*.mp4
+*.mov
+masks*/
+_frames/
+*.trf
+.env

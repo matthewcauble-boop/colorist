@@ -1,0 +1,46 @@
+{
+ "name": "winter-dusk",
+ "regions": {
+  "water": {
+   "mode": "gradient",
+   "hex": [
+    "#0f1f33",
+    "#3d5f86",
+    "#a9c4de"
+   ]
+  },
+  "sky": {
+   "mode": "gradient",
+   "hex": [
+    "#1c2547",
+    "#4a5f9e",
+    "#b7c6e8",
+    "#f1d9c9"
+   ]
+  },
+  "trees": {
+   "mode": "gradient",
+   "hex": [
+    "#0d1418",
+    "#243238",
+    "#5c6f73"
+   ]
+  },
+  "ground": {
+   "mode": "gradient",
+   "hex": [
+    "#4a5059",
+    "#9aa3ad",
+    "#e7ecf2"
+   ]
+  },
+  "rest": {
+   "mode": "gradient",
+   "hex": [
+    "#262b35",
+    "#7d8794",
+    "#dfe5ec"
+   ]
+  }
+ }
+}
