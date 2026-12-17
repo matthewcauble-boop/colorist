@@ -29,7 +29,8 @@ DEFAULT_REGIONS = {
     "trees": "trees and forest",
     "ground": "ground",
     "water": "river water",
-    "fire": "fire and flames",
+    "fire": "campfire flames",
+    "dust": "dust cloud and smoke",
     "characters": "cartoon animal character",
 }
 
@@ -109,6 +110,16 @@ for r, s in stats.items():
                           "mean_cover": round(float(np.mean(s["cover"])) if s["cover"] else 0.0, 4),
                           "empty_frames": s["empty"]}
     print(r, info["regions"][r], flush=True)
+# SAM often calls a big orange dust cloud "flames" too. Where dust and fire overlap, it is dust (fire stays protected,
+# dust takes the look), so subtract the dust mask from the fire mask.
+if (out / "fire").is_dir() and (out / "dust").is_dir() and ("fire" in regions or "dust" in regions):
+    for ff in sorted((out / "fire").glob("m*.png")):
+        df = out / "dust" / ff.name
+        if not df.exists(): continue
+        f_ = np.array(Image.open(ff).convert("L")); d_ = np.array(Image.open(df).convert("L"))
+        if (f_ > 127).any() and ((f_ > 127) & (d_ > 127)).any():
+            Image.fromarray(np.where(d_ > 127, 0, f_).astype(np.uint8)).save(ff)
+    print("fire: removed pixels that are also dust", flush=True)
 info["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
 info["total_s"] = round(time.time() - t0, 1)
 json.dump(info, open(out / "segment.json", "w"), indent=1)

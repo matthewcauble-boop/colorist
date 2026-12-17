@@ -22,7 +22,9 @@ take.mp4 + masks + look ──► colorist.py apply ──► graded.mp4  ──
    and the masks are never averaged across one. Every shot is measured separately and mapped to the same look, so a
    cut that jumps from a bright exterior to a dark interior still lands on one consistent grade.
 1. **Segment.** `segment.py` uses SAM 3 with text prompts to track six regions through the whole take: sky, trees,
-   ground, water, fire and characters. It writes one mask per frame per region. `--stride 2` runs SAM on every second
+   ground, water, fire, dust and characters. Dust is subtracted from fire, because SAM often calls an orange dust cloud
+   "flames": the campfire stays protected while the dust takes the look. Any extra region you prompt for (for example
+   "snow" or "building") is graded too: `look-new --region snow=#hex,...`. It writes one mask per frame per region. `--stride 2` runs SAM on every second
    frame, which is about twice as fast; background masks barely change from one frame to the next.
    - **Any resolution:** SAM runs on a copy whose long side is 640 px (`--max-side`). Masks are stored at that size and
      scaled back up smoothly when grading, so a 4K file costs about the same GPU time as a 720p one.

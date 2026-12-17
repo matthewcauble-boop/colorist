@@ -30,7 +30,9 @@ except ImportError:
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import shots as shotlib
 
-PRIORITY = ["characters", "fire", "water", "sky", "trees", "ground"]
+PRIORITY = ["characters", "fire", "dust", "water", "sky", "trees", "ground"]
+# Any other region folder (your own prompts: "snow", "building", "car") is layered after fire and before water,
+# in alphabetical order. Put a number in front of the name ("1_car") if you need a specific order.
 NQ = 65  # quantiles per channel
 
 
@@ -50,7 +52,11 @@ def read_frames(src):
 
 def mask_regions(maskdir):
     md = pathlib.Path(maskdir)
-    return [r for r in PRIORITY if (md / r).is_dir() and any((md / r).glob("m*.png"))]
+    have = [d.name for d in md.iterdir() if d.is_dir() and not d.name.startswith("_") and any(d.glob("m*.png"))]
+    known = [r for r in PRIORITY if r in have]
+    extra = sorted(r for r in have if r not in PRIORITY)
+    k = known.index("fire") + 1 if "fire" in known else (1 if "characters" in known else 0)
+    return known[:k] + extra + known[k:]
 
 
 def load_mask(maskdir, region, i, shape=None):
@@ -189,6 +195,9 @@ def cmd_look_new(a):
     for r in PRIORITY + ["rest"]:
         v = getattr(a, r, None)
         if v: look["regions"][r] = {"mode": "gradient", "hex": [h for h in v.split(",") if h.strip()]}
+    for spec in a.region or []:  # --region snow=#hex,#hex,...  (any region name segment.py produced)
+        name, v = spec.split("=", 1)
+        look["regions"][name.strip()] = {"mode": "gradient", "hex": [h for h in v.split(",") if h.strip()]}
     json.dump(look, open(a.o, "w"), indent=1); print("look", a.o, "regions:", list(look["regions"]))
 
 
@@ -350,6 +359,7 @@ def main():
     p.add_argument("-o", required=True); p.add_argument("--name"); p.add_argument("--samples", type=int, default=24)
     p = sp.add_parser("look-new"); p.add_argument("-o", required=True); p.add_argument("--name", default="custom")
     for r in PRIORITY + ["rest"]: p.add_argument("--" + r)
+    p.add_argument("--region", action="append", help="any other region: name=#dark,...,#light (repeatable)")
     p = sp.add_parser("apply"); p.add_argument("take"); p.add_argument("--masks", required=True)
     p.add_argument("--look", required=True); p.add_argument("-o", required=True)
     p.add_argument("--strength", type=float, default=1.0); p.add_argument("--light", type=float, default=0.6)
