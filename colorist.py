@@ -112,6 +112,12 @@ class Weights:
                 for kk in list(self.cache)[:len(self.cache) // 2]: del self.cache[kk]
         return self.cache[k]
 
+    def tight(self, r, i, sigma_frame_px=1.0):
+        """The region's own mask (not grown), lightly softened, at frame size: where the figure really is."""
+        m = load_mask(self.md, r, max(i, 0))
+        s = m.shape[1] / self.shape[1]
+        return _resize(_blur(m, sigma_frame_px * s), self.shape)
+
     def get(self, i, nframes):
         out, left = collections.OrderedDict(), np.ones(self.shape, np.float32)
         for r in self.regions:
@@ -256,6 +262,33 @@ def global_grade(L, temp, tint, contrast, sat):
     return L
 
 
+def _blur_full(x, sigma):
+    if cv2 is not None: return cv2.GaussianBlur(np.ascontiguousarray(x, np.float32), (0, 0), sigma)
+    from scipy.ndimage import gaussian_filter
+    return gaussian_filter(x, sigma)
+
+
+def decontaminate(L, G, wc, tight, amount=1.0):
+    """Edge decontamination for protected characters.
+    The protected area is a little larger than the figure (grown mask, soft or motion-blurred edges), so it also holds
+    some of the ORIGINAL background, which then reads as a glow in the old colours. A pixel there is
+    alpha * character + (1 - alpha) * background, so swap only the background part: add (1 - alpha) times the difference
+    between the graded and the original background colour nearby. alpha comes from the tight (un-grown) mask."""
+    H, W = wc.shape
+    sig = max(4.0, 0.012 * W)
+    bgw = np.clip(1.0 - wc, 0, 1)                       # pixels that are background (they got the full grade)
+    den = _blur_full(bgw, sig) + 1e-4
+    band = wc * (1.0 - np.clip(tight, 0, 1)) * amount   # protected, but not really the figure
+    if band.max() < 1e-3: return G
+    bo = np.stack([_blur_full(L[..., c] * bgw, sig) / den for c in range(3)], -1)   # original background nearby
+    bn = np.stack([_blur_full(G[..., c] * bgw, sig) / den for c in range(3)], -1)   # graded background nearby
+    # only pixels that actually look like the old background get corrected (never the figure's own edge colours)
+    d = np.linalg.norm(L[..., 1:] - bo[..., 1:], axis=-1) + 0.5 * np.abs(L[..., 0] - bo[..., 0])
+    band = band * np.clip(1.0 - d / 22.0, 0, 1)
+    G += band[..., None] * (bn - bo) * np.array([0.8, 1, 1], np.float32)
+    return G
+
+
 def cmd_apply(a):
     look = json.load(open(a.look))
     regions = mask_regions(a.masks)
@@ -298,7 +331,8 @@ def cmd_apply(a):
             m = Wt.raw(r, i)
             near[r] = (_resize(_blur(m, 0.03 * m.shape[1]), (H_, W_)).reshape(-1), sh)
         L = lab(fr); flat = L.reshape(-1, 3); out = np.zeros_like(flat)
-        for r, w in Wt.get(i, n).items():
+        wts = Wt.get(i, n)
+        for r, w in wts.items():
             wf = w.reshape(-1)
             sel = wf > 1e-3
             if not sel.any(): continue
@@ -308,7 +342,7 @@ def cmd_apply(a):
                 y = s * y + (1 - s) * x
             else:
                 y = x
-                if r in protect and near and a.haze_carry > 0:
+                if r == "characters" and r in protect and near and a.haze_carry > 0:
                     y = y.copy()
                     for hz, (nf, sh) in near.items():
                         wgt = a.haze_carry * np.clip(nf[sel] * 2.0, 0, 1)
@@ -321,6 +355,8 @@ def cmd_apply(a):
                         y[:, 0] += 0.3 * wgt * sh[0]
             out[sel] += y * wf[sel, None]
         G = out.reshape(L.shape)
+        if a.decontaminate > 0 and "characters" in protect and "characters" in regions:
+            G = decontaminate(L, G, wts["characters"], Wt.tight("characters", i), a.decontaminate)
         if a.chroma_smooth > 0:  # gradient maps amplify compression noise in flat areas (sky); soften colour only, keep line detail
             for c in (1, 2):
                 if cv2 is not None: G[..., c] = cv2.GaussianBlur(np.ascontiguousarray(G[..., c]), (0, 0), a.chroma_smooth)
@@ -335,6 +371,10 @@ def cmd_apply(a):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", tmp, "-i", a.take, "-map", "0:v", "-map", "1:a?",
                     "-c:v", "copy", "-c:a", "copy", a.o], check=True)
     pathlib.Path(tmp).unlink()
+    json.dump({"look": a.look, "temp": a.temp, "tint": a.tint, "contrast": a.contrast, "sat": a.sat,
+               "light": a.light, "protect": a.protect, "feather": a.feather, "grow": a.grow,
+               "decontaminate": a.decontaminate, "haze": a.haze, "haze_carry": a.haze_carry},
+              open(a.o + ".settings.json", "w"), indent=1)   # qa reads this to tell intended changes from damage
     print("wrote", a.o)
 
 
@@ -346,16 +386,28 @@ def cmd_qa(a):
     W0, H0, _ = probe(a.take); shape = (H0, W0)
     Wt = Weights(a.masks, regions, shape, feather=0, twin=0)
     means = {r: ([], [], []) for r in regions + ["rest"]}; prot = []
+    sfile = pathlib.Path(a.out + ".settings.json")
+    gs = json.load(open(sfile)) if sfile.exists() else None   # the global grade protected regions were meant to get
     pick = set(np.linspace(0, n - 1, 6).astype(int).tolist()); keep = {}
     for i, (fa, fb) in enumerate(zip(read_frames(a.take), read_frames(a.out))):  # streams both: two frames in memory
         if i >= n: break
         if i in pick: keep[i] = (fa.copy(), fb.copy())
         la, lb = lab(fa), lab(fb); w = Wt.get(i, n)
+        interior = None
+        if "characters" in w:
+            cm = (Wt.raw("characters", i) > 0.5).astype(np.float32)
+            if cv2 is not None: cm = cv2.erode(cm, np.ones((5, 5), np.uint8))
+            for hz in ("dust", "fog", "smoke"):
+                if hz in regions: cm = cm * (_blur(Wt.raw(hz, i), 0.03 * cm.shape[1]) < 0.1)
+            interior = _resize(cm, shape) > 0.5
         for r, m in w.items():
             sel = m > 0.6
             if sel.sum() < 200: continue
             means[r][0].append(la[sel].mean(0)); means[r][1].append(lb[sel].mean(0)); means[r][2].append(i)
-            if r == "characters": prot.append(float(np.linalg.norm(la[sel] - lb[sel], axis=1).mean()))
+            if r == "characters" and interior is not None and interior.sum() > 200:
+                ref = la[interior]
+                if gs: ref = global_grade(ref[None].copy(), gs["temp"], gs["tint"], gs["contrast"], gs["sat"])[0]
+                prot.append(float(np.linalg.norm(ref - lb[interior], axis=1).mean()))
     rep = {"frames": n, "shots": len(shots), "regions": {}}
     for r, (ma, mb, fi) in means.items():
         if len(ma) < 3: continue
@@ -398,6 +450,7 @@ def main():
     p.add_argument("--contrast", type=float, default=1); p.add_argument("--sat", type=float, default=1)
     p.add_argument("--shots", default="auto", help="auto (masks/shots.json, else detect) | none | shots.json")
     p.add_argument("--grow", type=float, default=None, help="px the protected character mask is grown (default 2 x feather); lower = thinner leftover edge")
+    p.add_argument("--decontaminate", type=float, default=1.0, help="replace the old background left around protected characters (0 = off)")
     p.add_argument("--haze", default="dust", help="regions whose colour change carries onto protected characters inside them")
     p.add_argument("--haze-carry", dest="haze_carry", type=float, default=0.8, help="0 = off, 1 = full shift")
     p = sp.add_parser("qa"); p.add_argument("take"); p.add_argument("out"); p.add_argument("--masks", required=True)

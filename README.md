@@ -13,6 +13,7 @@ take.mp4 ──► segment.py ──► masks/<region>/m00000.png ...      (SAM 
 look.json ◄── look-from ref.png / look-new --sky "#..,#.." ...  (a palette per region)
                  │
 take.mp4 + masks + look ──► colorist.py apply ──► graded.mp4  ──► colorist.py qa ──► report + before/after sheet
+                                                                └► review.py   ──► edge halos/fringes, zoomed sheet
 ```
 
 ## How it works
@@ -101,6 +102,13 @@ untouched. Sample looks are in `looks/`.
   - In the first test (a green take regraded to golden autumn, plus a hand-written winter look), QA passed with
     under 0.35 ΔE of added flicker and the characters moving about 3.2 ΔE.
 
+## Review every grade (the close-up pass)
+
+`python review.py take.mp4 graded.mp4 --masks masks/` zooms into the edges of every protected character and finds
+halos (old colour left around a figure), fringes (a correction pushed too far) and region bleed (one region's colour
+inside another). It writes `edges.jpg` and an `edge_score`. **[REVIEW.md](REVIEW.md)** is the full loop: what to look
+for, what causes each artefact, and the fix. Every fix in this repo came out of that loop.
+
 ## Recipe that works (tested on one shot, graded dusk green, fall and snow)
 
 ```
@@ -108,6 +116,7 @@ python segment.py shot.mp4 masks/                       # sky, trees, ground, wa
 python colorist.py apply shot.mp4 --masks masks/ --look looks/snow.json -o snow.mp4 \
     --protect characters,fire --feather 1.5 --grow 2 --light 0.85 --temp -5
 python colorist.py qa shot.mp4 snow.mp4 --masks masks/
+python review.py shot.mp4 snow.mp4 --masks masks/
 ```
 - `looks/dusk-green.json`, `looks/fall.json` and `looks/snow.json` cover every region, including `dust` and `rest`.
   When you write your own look, give **every** region a palette, `rest` included (see below).
