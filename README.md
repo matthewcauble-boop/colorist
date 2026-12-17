@@ -37,8 +37,10 @@ take.mp4 + masks + look ──► colorist.py apply ──► graded.mp4  ──
      "make it look like this".
    - `look-new` writes gradient maps by hand, darkest colour first. This is the classic colourist palette swap.
 3. **Apply.**
-   - The source is measured once per shot, and one fixed curve is built per region and channel. The same curve runs
-     on every frame, so it can't flicker.
+   - The source is measured in windows of about 4 s inside each shot (`--window`), and one curve per region and channel
+     is built for each window. Every frame blends the curves of its two nearest windows, so a long take that wanders
+     (camp, dust storm, river) gets curves that fit each moment, while nothing pumps frame to frame. `--window 0`
+     measures once per shot. On the 3-shot test, 1 s windows added less flicker than one curve per shot (0.26 vs 0.39 ΔE).
    - Every curve is slope-limited, so it can't band.
    - Masks are feathered (about 3 px) and averaged over ±2 frames. Regions are layered by priority (characters > fire >
      water > sky > trees > ground > rest), so each pixel's weights add up to 1.
@@ -135,6 +137,7 @@ python review.py shot.mp4 snow.mp4 --masks masks/
 | Fast-moving, motion-blurred characters pick up background colour | SAM loses heavily smeared figures for a frame or two | Check the QA sheet; re-run characters with a broader prompt or raise `--feather` |
 | A cut is reported where there isn't one | A flash, a full-frame splash or something sweeping across the lens | Harmless (both sides get the same look); use `--shots none` for a one-take film |
 | The season looks painted on (snow on cracked mud) | It changes colour and light, never what's drawn | Regenerate the shot if the shapes must change |
+| Patches of the wrong colour, see-through characters, ghost edges in fast action | Masks made every Nth frame (`--stride`) lag moving figures and dust; one curve for a long wandering take misfits parts of it | For fast or chaotic footage segment every frame at full size: `--stride 1 --max-side <width>` (about 3x slower). Keep `--window` at a few seconds |
 | A narrow-range sky comes out flat | The slope limit stops banding | Raise `--max-slope` to 3 (some banding risk) |
 | A field of tall grass or wheat keeps its old colour or goes pale | SAM does not call tall grass "ground", so the field falls into `rest` | `grass` is a default region with the prompt "meadow" (tested: "tall grass field" missed the field; "meadow" caught it all). Give your look a `grass` palette |
 | "grass and ground" finds nothing | SAM prompts are literal | Use short nouns: "ground", "sky", "trees and forest" |

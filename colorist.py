@@ -299,35 +299,68 @@ def cmd_apply(a):
     n = count_frames(a.take)
     shots = shotlib.load_or_detect(a.take, a.masks, a.shots) or [[0, n]]
     shot_of = shotlib.shot_index(shots, n)
-    print(f"{n} frames, {len(shots)} shot(s): each shot is measured on its own and mapped to the same look", flush=True)
-    per, _ = sample_region_px(a.take, a.masks, regions, shots=shots, n=n)
-    base = build_maps(pooled(per), look, a.light, a.max_slope)   # fallback for regions a shot barely shows
-    shot_maps = []
-    for k in range(len(shots)):
-        m = build_maps({r: v for r, v in per[k].items() if len(v) >= 2000}, look, a.light, a.max_slope)
-        shot_maps.append({**base, **m})
+    W_, H_, fps = probe(a.take)
+    # Measurement windows: each shot is cut into stretches of about --window seconds. Every stretch is measured on its
+    # own and mapped to the look, and frames blend between the two nearest stretches, so a long take that wanders
+    # (camp, then a dust storm, then a river) gets curves that fit each moment, with no jumps and no per-frame pumping.
+    win = max(1, int(round(a.window * fps))) if a.window > 0 else 0
+    segs, seg_shot = [], []
+    for k, (s0, e0) in enumerate(shots):
+        nw = max(1, int(round((e0 - s0) / win))) if win else 1
+        edges = np.linspace(s0, e0, nw + 1).astype(int)
+        for j in range(nw):
+            if edges[j + 1] > edges[j]: segs.append([int(edges[j]), int(edges[j + 1])]); seg_shot.append(k)
+    print(f"{n} frames, {len(shots)} shot(s), {len(segs)} measurement window(s) of ~{a.window:g} s, blended", flush=True)
+    per, _ = sample_region_px(a.take, a.masks, regions, shots=segs, n=n, nsample=a.samples)
+    base = build_maps(pooled(per), look, a.light, a.max_slope)   # fallback for regions a window barely shows
+    shot_pool = {}
+    for j, k in enumerate(seg_shot): shot_pool.setdefault(k, {})[j] = per[j]
+    shot_base = {k: build_maps({r: v for r, v in pooled(d).items() if len(v) >= 2000}, look, a.light, a.max_slope)
+                 for k, d in shot_pool.items()}
+    seg_maps = []
+    for j in range(len(segs)):
+        m = build_maps({r: v for r, v in per[j].items() if len(v) >= 2000}, look, a.light, a.max_slope)
+        seg_maps.append({**base, **shot_base[seg_shot[j]], **m})
+    centers = [(s0 + e0) / 2 for s0, e0 in segs]
+    seg_of = np.zeros(n, int)
+    for j, (s0, e0) in enumerate(segs): seg_of[s0:e0] = j
     # Characters standing inside dust/smoke/fog were drawn tinted by it. When the haze changes colour, carry the same
     # colour shift onto the protected characters, weighted by how much haze surrounds them, so they don't keep the old tint.
     haze = [r for r in (a.haze.split(",") if a.haze else []) if r in regions]
     haze_shift = []
-    for k in range(len(shots)):
+    for j in range(len(segs)):
         d = {}
         for r in haze:
-            v = per[k].get(r, np.zeros((0, 3)))
-            if len(v) >= 500 and r in shot_maps[k]:
-                d[r] = (shot_maps[k][r](v) - v).mean(0)   # mean Lab shift the look gives this haze in this shot
+            v = per[j].get(r, np.zeros((0, 3)))
+            if len(v) >= 500 and r in seg_maps[j]:
+                d[r] = (seg_maps[j][r](v) - v).mean(0)   # mean Lab shift the look gives this haze here
         haze_shift.append(d)
-    W_, H_, fps = probe(a.take)
+
+    def blend_at(i):
+        """(maps, haze shifts) for frame i: a linear blend of the two nearest windows of the same shot."""
+        j = int(seg_of[min(i, n - 1)])
+        k2 = j - 1 if i < centers[j] else j + 1
+        if not (0 <= k2 < len(segs)) or seg_shot[k2] != seg_shot[j]:
+            return seg_maps[j], haze_shift[j]
+        lo_, hi_ = (k2, j) if k2 < j else (j, k2)
+        t = float(np.clip((i - centers[lo_]) / max(1e-6, centers[hi_] - centers[lo_]), 0, 1))
+        A, B = seg_maps[lo_], seg_maps[hi_]
+        mp = {r: (lambda x, fa=A[r], fb=B.get(r, A[r]), t=t: (1 - t) * fa(x) + t * fb(x)) for r in A}
+        hz = {}
+        for r in set(haze_shift[lo_]) | set(haze_shift[hi_]):
+            va, vb = haze_shift[lo_].get(r), haze_shift[hi_].get(r)
+            hz[r] = va if vb is None else vb if va is None else (1 - t) * va + t * vb
+        return mp, hz
+
     tmp = str(pathlib.Path(a.o).with_suffix(".noaudio.mp4"))
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W_}x{H_}",
                             "-r", str(fps), "-i", "-", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
                            stdin=subprocess.PIPE)
     Wt = Weights(a.masks, regions, (H_, W_), feather=a.feather, twin=2, shot_of=shot_of, grow=a.grow)
     for i, fr in enumerate(read_frames(a.take)):
-        k_shot = shot_of[min(i, n - 1)]
-        maps = shot_maps[k_shot]
+        maps, hz_now = blend_at(i)
         near = {}
-        for r, sh in haze_shift[k_shot].items():   # how much of this haze surrounds each pixel (wide blur of its mask)
+        for r, sh in hz_now.items():   # how much of this haze surrounds each pixel (wide blur of its mask)
             m = Wt.raw(r, i)
             near[r] = (_resize(_blur(m, 0.03 * m.shape[1]), (H_, W_)).reshape(-1), sh)
         L = lab(fr); flat = L.reshape(-1, 3); out = np.zeros_like(flat)
@@ -373,7 +406,7 @@ def cmd_apply(a):
     pathlib.Path(tmp).unlink()
     json.dump({"look": a.look, "temp": a.temp, "tint": a.tint, "contrast": a.contrast, "sat": a.sat,
                "light": a.light, "protect": a.protect, "feather": a.feather, "grow": a.grow,
-               "decontaminate": a.decontaminate, "haze": a.haze, "haze_carry": a.haze_carry},
+               "decontaminate": a.decontaminate, "haze": a.haze, "haze_carry": a.haze_carry, "window": a.window},
               open(a.o + ".settings.json", "w"), indent=1)   # qa reads this to tell intended changes from damage
     print("wrote", a.o)
 
@@ -449,6 +482,8 @@ def main():
     p.add_argument("--temp", type=float, default=0); p.add_argument("--tint", type=float, default=0)
     p.add_argument("--contrast", type=float, default=1); p.add_argument("--sat", type=float, default=1)
     p.add_argument("--shots", default="auto", help="auto (masks/shots.json, else detect) | none | shots.json")
+    p.add_argument("--window", type=float, default=4.0, help="seconds per measurement window inside a shot, blended (0 = one per shot)")
+    p.add_argument("--samples", type=int, default=16, help="frames sampled per measurement window")
     p.add_argument("--grow", type=float, default=None, help="px the protected character mask is grown (default 2 x feather); lower = thinner leftover edge")
     p.add_argument("--decontaminate", type=float, default=1.0, help="replace the old background left around protected characters (0 = off)")
     p.add_argument("--haze", default="dust", help="regions whose colour change carries onto protected characters inside them")
