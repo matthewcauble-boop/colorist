@@ -51,6 +51,15 @@
     "#bcc4d0",
     "#eef2f6"
    ]
+  },
+  "grass": {
+   "mode": "gradient",
+   "hex": [
+    "#6c7686",
+    "#b4bdca",
+    "#e3e8ef",
+    "#f7f9fc"
+   ]
   }
  }
 }

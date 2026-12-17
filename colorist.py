@@ -30,7 +30,7 @@ except ImportError:
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import shots as shotlib
 
-PRIORITY = ["characters", "fire", "dust", "water", "sky", "trees", "ground"]
+PRIORITY = ["characters", "fire", "dust", "water", "sky", "trees", "grass", "ground"]
 # Any other region folder (your own prompts: "snow", "building", "car") is layered after fire and before water,
 # in alphabetical order. Put a number in front of the name ("1_car") if you need a specific order.
 NQ = 65  # quantiles per channel

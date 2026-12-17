@@ -1,7 +1,7 @@
 """colorist segment: SAM 3 text-prompted region masks for a whole video (local GPU, free).
 
   python segment.py video.mp4 masks_dir [--regions regions.json] [--stride 2] [--max-side 640]
-                    [--chunk 240] [--shots auto|none|shots.json] [--only sky,ground]
+                    [--chunk 60] [--shots auto|none|shots.json] [--only sky,ground]
 
 regions.json = {"sky": "sky", "trees": "trees and forest", ...}; default = DEFAULT_REGIONS below.
 For live action, protect people with e.g. {"characters": "person"}.
@@ -11,7 +11,7 @@ Writes masks_dir/<region>/m00000.png (one mask per source frame), masks_dir/shot
 Works on any length and resolution:
 - SAM runs on a copy scaled so its long side is --max-side (default 640). Masks are saved at that size and
   colorist.py scales them back up (smoothly) to the full frame.
-- Frames are streamed from ffmpeg and processed in chunks of --chunk SAM frames, so memory stays flat however long
+- Frames are streamed from ffmpeg and processed in chunks of --chunk SAM frames (default 60), so memory stays flat however long
   the video is. Each chunk re-finds the regions from the text prompts.
 - Hard cuts are detected first (shots.py); SAM tracking never runs across a cut.
 - --stride N runs SAM on every Nth frame and copies each mask to the frames in between (about N times faster;
@@ -27,6 +27,7 @@ import shots as shotlib
 DEFAULT_REGIONS = {
     "sky": "sky",
     "trees": "trees and forest",
+    "grass": "meadow",      # tall grass / fields: SAM does not count them as "ground"
     "ground": "ground",
     "water": "river water",
     "fire": "campfire flames",
@@ -39,7 +40,7 @@ ap.add_argument("src"); ap.add_argument("out")
 ap.add_argument("--regions"); ap.add_argument("--stride", type=int, default=2)
 ap.add_argument("--only", help="comma list of region names to (re)run")
 ap.add_argument("--max-side", dest="max_side", type=int, default=640)
-ap.add_argument("--chunk", type=int, default=240, help="SAM frames per tracking session (memory bound)")
+ap.add_argument("--chunk", type=int, default=60, help="SAM frames per tracking session (memory bound)")
 ap.add_argument("--shots", default="auto", help="auto | none | path to shots.json")
 a = ap.parse_args()
 regions = json.load(open(a.regions)) if a.regions else DEFAULT_REGIONS

@@ -29,7 +29,7 @@ take.mp4 + masks + look ──► colorist.py apply ──► graded.mp4  ──
    frame, which is about twice as fast; background masks barely change from one frame to the next.
    - **Any resolution:** SAM runs on a copy whose long side is 640 px (`--max-side`). Masks are stored at that size and
      scaled back up smoothly when grading, so a 4K file costs about the same GPU time as a 720p one.
-   - **Any length:** frames are streamed from ffmpeg and tracked in chunks of 240 SAM frames (`--chunk`), so memory
+   - **Any length:** frames are streamed from ffmpeg and tracked in chunks of 60 SAM frames (`--chunk`; crowded scenes with many characters can run out of a 12 GB GPU at 240), so memory
      stays flat. Each chunk finds its regions again from the text prompts.
    - **Live action:** pass your own prompts, for example `{"characters": "person", "sky": "sky", "trees": "trees"}`.
 2. **Look.** A look is a JSON palette per region. You can make one two ways:
@@ -136,6 +136,7 @@ python review.py shot.mp4 snow.mp4 --masks masks/
 | A cut is reported where there isn't one | A flash, a full-frame splash or something sweeping across the lens | Harmless (both sides get the same look); use `--shots none` for a one-take film |
 | The season looks painted on (snow on cracked mud) | It changes colour and light, never what's drawn | Regenerate the shot if the shapes must change |
 | A narrow-range sky comes out flat | The slope limit stops banding | Raise `--max-slope` to 3 (some banding risk) |
+| A field of tall grass or wheat keeps its old colour or goes pale | SAM does not call tall grass "ground", so the field falls into `rest` | `grass` is a default region with the prompt "meadow" (tested: "tall grass field" missed the field; "meadow" caught it all). Give your look a `grass` palette |
 | "grass and ground" finds nothing | SAM prompts are literal | Use short nouns: "ground", "sky", "trees and forest" |
 
 ## Claude Code agent

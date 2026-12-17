@@ -47,9 +47,18 @@
   "dust": {
    "mode": "gradient",
    "hex": [
-    "#3b3546",
-    "#857a8a",
-    "#cbbcc0"
+    "#3a3430",
+    "#8a7e74",
+    "#d2c4b4"
+   ]
+  },
+  "grass": {
+   "mode": "gradient",
+   "hex": [
+    "#1a2a15",
+    "#3b5a28",
+    "#6f8f3e",
+    "#b5c06a"
    ]
   }
  }
